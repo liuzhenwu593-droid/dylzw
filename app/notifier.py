@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from app.models import TargetResult
@@ -109,21 +110,27 @@ def _signed_webhook_url(webhook: str, secret: str, timestamp_ms: int | None = No
 
 
 def _post_json(url: str, payload: dict) -> None:
+    """发送 JSON POST 请求，兼容 DingTalk 和 Telegram API 响应格式。"""
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = Request(
         url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        data=data,
         headers={"Content-Type": "application/json; charset=utf-8"},
         method="POST",
     )
-    with urlopen(request, timeout=15) as response:
-        body = response.read().decode("utf-8")
+    try:
+        with urlopen(request, timeout=15) as response:
+            body = response.read().decode("utf-8")
+    except HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code}: {body[:500]}")
     result = json.loads(body)
     # 兼容 DingTalk (errcode) 和 Telegram (ok) 两种响应格式
     errcode = result.get("errcode", 0)
     if errcode != 0:
-        raise RuntimeError(f"钉钉机器人返回错误: {result.get('errmsg', body)}")
+        raise RuntimeError(f"钉钉机器人返回错误: {result.get('errmsg', body[:500])}")
     if result.get("ok") is False:
-        raise RuntimeError(f"Telegram API 返回错误: {result.get('description', body)}")
+        raise RuntimeError(f"Telegram API 返回错误: {result.get('description', body[:500])}")
 
 
 def _github_run_url() -> str | None:
@@ -160,6 +167,22 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
 
 
 MAX_TG_MESSAGE_LENGTH = 4096
+
+
+async def send_test_telegram_notification(bot_token: str, chat_id: str) -> None:
+    """发送一条测试消息到 Telegram，验证配置是否正确。"""
+    payload = {
+        "chat_id": chat_id,
+        "text": (
+            "<b>✅ Telegram 通知配置测试</b>\n\n"
+            "如果你收到这条消息，说明 TG Bot 通知配置正常！\n"
+            "<b>抖音自动发送任务</b> 将在执行后发送通知到本会话。"
+        ),
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    await asyncio.to_thread(_post_json, url, payload)
 
 
 async def send_telegram_notification(

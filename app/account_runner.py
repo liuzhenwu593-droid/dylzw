@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import os
@@ -13,6 +14,7 @@ from app.accounts import load_accounts
 from app.config import ConfigError, load_settings
 from app.history import run_lock
 from app.main import LOGGER, _configure_logging, _parse_cli_args, run
+from app.notifier import send_test_telegram_notification
 
 
 # 单账号模式的旧环境变量。多账号模式下由各账号的 env 文件提供，
@@ -32,6 +34,10 @@ def run_all_accounts() -> int:
     if not accounts:
         print("没有启用任何账号，本次任务跳过")
         return 0
+
+    if getattr(args, "test_tg", False):
+        return _test_tg_first_account(accounts, args)
+
     if args.env_file:
         load_dotenv(args.env_file)
     for key in _LEGACY_ENV_KEYS:
@@ -68,6 +74,24 @@ def run_all_accounts() -> int:
     failed = sum(1 for _, status, _ in summary if status == "failed")
     LOGGER.info("多账号执行结束: 成功 %d，失败 %d", len(summary) - failed, failed)
     return 1 if failed else 0
+
+
+def _test_tg_first_account(accounts: list, args: argparse.Namespace) -> int:
+    """测试第一个启用账号的 Telegram 通知配置。"""
+    first = accounts[0]
+    print(f"正在测试账号 [{first.id}] 的 Telegram 通知配置...")
+    try:
+        with account_env(first.env_file):
+            settings = load_settings(None)
+            if not settings.tg_bot_token or not settings.tg_chat_id:
+                print(f"错误: 账号 [{first.id}] 未配置 TG_BOT_TOKEN 和 TG_CHAT_ID")
+                return 2
+            asyncio.run(send_test_telegram_notification(settings.tg_bot_token, settings.tg_chat_id))
+            print(f"Telegram 测试消息发送成功！请检查你的 Telegram Bot 会话。")
+            return 0
+    except Exception as exc:
+        print(f"错误: 发送 Telegram 测试消息失败: {exc}")
+        return 2
 
 
 def _load_account_env(env_file: Path, defaults: dict[str, str] | None = None) -> dict[str, str]:

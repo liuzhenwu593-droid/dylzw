@@ -16,7 +16,7 @@ from app.config import ConfigError, load_settings, load_task
 from app.douyin import DouyinChat
 from app.history import AlreadyRunningError, History, run_lock
 from app.models import Settings, TargetResult
-from app.notifier import send_dingtalk_notification, send_telegram_notification
+from app.notifier import send_dingtalk_notification, send_telegram_notification, send_test_telegram_notification
 from app.privacy import RedactingFormatter, build_target_aliases, redact_text, target_alias
 from app.sender import send_message
 
@@ -148,9 +148,21 @@ def main() -> int:
     args = _parse_cli_args()
     try:
         settings = load_settings(args.env_file)
+        if args.test_tg:
+            if not settings.tg_bot_token or not settings.tg_chat_id:
+                print("错误: 请配置 TG_BOT_TOKEN 和 TG_CHAT_ID")
+                return 2
+            print("正在发送 Telegram 测试消息...")
+            asyncio.run(send_test_telegram_notification(settings.tg_bot_token, settings.tg_chat_id))
+            print("Telegram 测试消息发送成功！请检查你的 Telegram  Bot 会话。")
+            return 0
         with run_lock(settings.artifacts_dir / "run.lock"):
             return asyncio.run(run(dry_run=args.dry_run, env_file=args.env_file))
     except (ConfigError, AuthenticationError, RiskControlError, SearchBoxNotReadyError, AlreadyRunningError) as exc:
+        print(f"错误: {exc}")
+        return 2
+    except RuntimeError as exc:
+        # TG 测试消息发送失败
         print(f"错误: {exc}")
         return 2
     except KeyboardInterrupt:
@@ -162,6 +174,7 @@ def _parse_cli_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="向多个抖音好友发送配置的消息")
     parser.add_argument("--dry-run", action="store_true", help="只验证登录和好友，不发送消息")
     parser.add_argument("--env-file", help="指定 .env 文件路径")
+    parser.add_argument("--test-tg", action="store_true", help="发送测试消息到 Telegram 验证配置")
     return parser.parse_args()
 
 
